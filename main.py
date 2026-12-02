@@ -34,20 +34,20 @@ P = {
     "core_weight_max": 0.90,
     "trim_bps": 90.0,
     "rebuy_bps": 20.0,
-    "dip_add_bps": 85.0,
+    "dip_add_bps": 120.0,
     "mom_exit_bps": -90.0,
-    "exit_ema_bps": 45.0,
-    "core_tranche": 240_000_000,
+    "exit_ema_bps": 40.0,
+    "core_tranche": 160_000_000,
     "trail_bps": 220.0,
     "trail_vol_mult": 20.0,
     "min_hold": 12,
-    "stop_cooldown": 20,
+    "stop_cooldown": 28,
     "sat_on": 1,
-    "dip_bps": 40.0,
+    "dip_bps": 35.0,
     "dip_spacing_bps": 20.0,
-    "lot_notional": 150_000_000,
+    "lot_notional": 100_000_000,
     "max_lots": 2,
-    "tp_bps": 50.0,
+    "tp_bps": 45.0,
     "sl_bps": 75.0,
     "time_stop": 60,
     "pace_by_bar": 205,
@@ -341,10 +341,15 @@ class Strategy:
             if self.entries == 0:
                 recovered = close > es and mom20_bps > -10.0
             else:
-                # re-entry after an exit needs a genuine trend resumption,
-                # not a bounce: near the 60-bar high with positive momentum
-                recovered = close >= hi60 * (1.0 - 5.0 / 10000.0) and mom20_bps > 10.0 \
-                    and close > es
+                # Re-entry after a disaster exit: require a genuine trend
+                # resumption (price back above a rising EMA48 with positive
+                # short momentum and no deep 60-bar downtrend), but do not
+                # wait for a breakout at the 60-bar high, which buys the top
+                # of the recovery bounce.
+                es_rising = len(self.ema_slow_hist) > 10 and \
+                    es > self.ema_slow_hist[-11]
+                recovered = close > es and es_rising and mom20_bps > 10.0 \
+                    and mom60_bps > -60.0
             if not falling_start and recovered and s > self.stop_until \
                     and s > self.hard_flat_until:
                 self.core_on = True
@@ -451,13 +456,16 @@ class Strategy:
             uptick = len(self.closes) < 2 or close >= self.closes[-2]
             if cash - buys >= MIN_NOTIONAL and (uptick or urgent):
                 buy(P["lot_notional"], "churn")
-            elif core_qty > 0 and value(core_qty, close) >= 2 * MIN_NOTIONAL:
+            elif urgent and core_qty > 0 and value(core_qty, close) >= 2 * MIN_NOTIONAL:
+                # Selling core to churn is a last resort: it sells on a downtick
+                # and buys back a bar later, so only do it when the trade count
+                # is genuinely at risk near the end of the window.
                 q = qty_for_value(P["lot_notional"], close)
                 if sell(q, "churn"):
                     qty -= q
                     core_qty -= q
                     self.churn_sell_open = True
-            elif sat_qty > 0 and self.lots:
+            elif urgent and sat_qty > 0 and self.lots:
                 lq = self.lots[0][0]
                 if sell(lq, "sat"):
                     qty -= lq
